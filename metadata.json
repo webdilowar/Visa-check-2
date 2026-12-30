@@ -1,0 +1,6 @@
+{
+  "name": "Visa Check",
+  "description": "Save passport and visa application records locally with Room and autofill the Bangladesh visa status enquiry portal with a zoomed manual captcha dialog.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Block cleartext HTTP traffic globally -->
+    <base-config cleartextTrafficPermitted="false" />
+
+    <!-- Allow cleartext traffic ONLY for the target visa status portal if needed -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">bangladesh.nic.in</domain>
+    </domain-config>
+</network-security-config>
