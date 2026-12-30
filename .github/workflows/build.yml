@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   build:
-    name: Build VisaCheck Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -24,55 +23,177 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Ensure Android SDK licenses accepted
-        run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          fi
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Fix gradlew line endings and permissions
-        run: |
-          if [ -f gradlew ]; then
-            sed -i 's/\r$//' gradlew
-            chmod +x gradlew
-          fi
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-      - name: Prepare debug signing keystore
+      - name: Auto-fix Gradle and Project Configuration
         run: |
-          if [ -f debug.keystore ]; then
-            echo "Existing debug.keystore found."
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\n\r ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            echo "Decoded debug.keystore from debug.keystore.base64."
-          else
-            echo "Generating fallback Android debug.keystore."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          NS=$(grep -oP 'namespace\s*=?\s*"\K[^"]+' app/build.gradle.kts app/build.gradle 2>/dev/null | head -n1 || true)
+          if [ -z "$NS" ]; then
+            MAIN_FILE=$(find app/src/main/java app/src/main/kotlin -name "*.kt" 2>/dev/null | head -n1 || true)
+            if [ -n "$MAIN_FILE" ]; then
+              REL=${MAIN_FILE#app/src/main/java/}
+              REL=${REL#app/src/main/kotlin/}
+              NS=$(dirname "$REL" | tr '/' '.')
+            fi
           fi
+          if [ -z "$NS" ] || [ "$NS" = "." ]; then
+            NS="com.example.visacheck"
+          fi
+          echo "Using Namespace: $NS"
 
-      - name: Build Debug APK
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "VisaCheck"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              alias(libs.plugins.android.application) apply false
+              alias(libs.plugins.kotlin.android) apply false
+              alias(libs.plugins.kotlin.compose) apply false
+              alias(libs.plugins.google.devtools.ksp) apply false
+              alias(libs.plugins.kotlin.parcelize) apply false
+          }
+          EOF
+
+          mkdir -p gradle
+          cat << 'EOF' > gradle/libs.versions.toml
+          [versions]
+          agp = "8.7.3"
+          kotlin = "2.0.21"
+          ksp = "2.0.21-1.0.28"
+          coreKtx = "1.15.0"
+          lifecycle = "2.8.7"
+          activityCompose = "1.9.3"
+          composeBom = "2024.12.01"
+          room = "2.6.1"
+          coroutines = "1.9.0"
+          appcompat = "1.7.0"
+          material = "1.12.0"
+          webkit = "1.12.1"
+          navigationCompose = "2.8.5"
+          datastore = "1.1.1"
+
+          [libraries]
+          androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+          androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
+          androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+          androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+          androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+          androidx-ui = { group = "androidx.compose.ui", name = "ui" }
+          androidx-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+          androidx-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+          androidx-material3 = { group = "androidx.compose.material3", name = "material3" }
+          androidx-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
+          androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+          material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+          androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+          androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
+          androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
+          androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+          androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
+          androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
+          kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+
+          [plugins]
+          android-application = { id = "com.android.application", version.ref = "agp" }
+          kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+          kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+          google-devtools-ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+          kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
+          EOF
+
+          cat << EOF > app/build.gradle.kts
+          plugins {
+              alias(libs.plugins.android.application)
+              alias(libs.plugins.kotlin.android)
+              alias(libs.plugins.kotlin.compose)
+              alias(libs.plugins.google.devtools.ksp)
+              alias(libs.plugins.kotlin.parcelize)
+          }
+
+          android {
+              namespace = "$NS"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "$NS"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+                  buildConfig = true
+              }
+          }
+
+          dependencies {
+              implementation(libs.androidx.core.ktx)
+              implementation(libs.androidx.lifecycle.runtime.ktx)
+              implementation(libs.androidx.lifecycle.viewmodel.compose)
+              implementation(libs.androidx.activity.compose)
+              implementation(platform(libs.androidx.compose.bom))
+              implementation(libs.androidx.ui)
+              implementation(libs.androidx.ui.graphics)
+              implementation(libs.androidx.ui.tooling.preview)
+              implementation(libs.androidx.material3)
+              implementation(libs.androidx.material.icons.extended)
+              implementation(libs.androidx.appcompat)
+              implementation(libs.material)
+              implementation(libs.androidx.webkit)
+              implementation(libs.androidx.room.runtime)
+              implementation(libs.androidx.room.ktx)
+              ksp(libs.androidx.room.compiler)
+              implementation(libs.androidx.navigation.compose)
+              implementation(libs.androidx.datastore.preferences)
+              implementation(libs.kotlinx.coroutines.android)
+          }
+          EOF
+
+          gradle wrapper --gradle-version 8.9 --distribution-type bin
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+
+      - name: Accept Licenses and Build Debug APK
         run: |
-          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            ./gradlew assembleDebug --stacktrace --no-daemon || (
-              echo "Gradle wrapper build failed; regenerating wrapper and retrying..."
-              gradle wrapper --gradle-version 9.3.1
-              sed -i 's/\r$//' gradlew
-              chmod +x gradlew
-              ./gradlew assembleDebug --stacktrace --no-daemon
-            )
-          else
-            echo "gradlew or gradle-wrapper.jar missing; generating wrapper..."
-            gradle wrapper --gradle-version 9.3.1
-            sed -i 's/\r$//' gradlew
-            chmod +x gradlew
-            ./gradlew assembleDebug --stacktrace --no-daemon
-          fi
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+          ./gradlew assembleDebug --stacktrace --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -81,7 +202,3 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
-
-      - name: Clean up generated debug keystore
-        if: always()
-        run: rm -f debug.keystore
