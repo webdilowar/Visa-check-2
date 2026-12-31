@@ -46,47 +46,82 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US" \
             -keyalg RSA -keysize 2048 -validity 10000
 
-      - name: Auto-Fix Project Config and Manifest
+      - name: Auto-Fix Project Config and Namespace
         run: |
-          # 1. Detect namespace / package name
-          NS=""
-          if [ -f app/src/main/AndroidManifest.xml ]; then
-            NS=$(grep -oP 'package="\K[^"]+' app/src/main/AndroidManifest.xml | head -n1 || true)
-            # Remove package attribute from manifest (required for AGP 8+)
-            sed -i 's/ package="[^"]*"//g' app/src/main/AndroidManifest.xml
-            # Ensure android:exported="true" on activities with intent-filter if missing
-            if ! grep -q 'android:exported' app/src/main/AndroidManifest.xml; then
-              sed -i 's/<activity/<activity android:exported="true"/g' app/src/main/AndroidManifest.xml
-            fi
-          fi
+          python3 - << 'PYEOF'
+          import os, re, glob
 
-          if [ -z "$NS" ]; then
-            NS=$(grep -oP 'namespace\s*=?\s*"\K[^"]+' app/build.gradle.kts app/build.gradle 2>/dev/null | head -n1 || true)
-          fi
+          # 1. Detect valid package name from Kotlin source files first
+          ns = ""
+          kt_files = glob.glob("app/src/main/java/**/*.kt", recursive=True) + glob.glob("app/src/main/kotlin/**/*.kt", recursive=True)
+          # Prioritize MainActivity or Application files
+          prioritized = [f for f in kt_files if "MainActivity" in f or "Application" in f]
+          ordered = prioritized + [f for f in kt_files if f not in prioritized]
 
-          if [ -z "$NS" ]; then
-            KT_FILE=$(find app/src/main/java app/src/main/kotlin -name "*.kt" 2>/dev/null | head -n1 || true)
-            if [ -n "$KT_FILE" ]; then
-              NS=$(grep -oP '^package\s+\K[a-zA-Z0-9_.]+' "$KT_FILE" | head -n1 || true)
-            fi
-          fi
+          for f in ordered:
+              try:
+                  with open(f, "r", errors="ignore") as fp:
+                      for line in fp:
+                          m = re.match(r"^\s*package\s+([a-zA-Z0-9_.]+)", line)
+                          if m:
+                              ns = m.group(1).strip()
+                              break
+                  if ns:
+                      break
+              except Exception:
+                  pass
 
-          if [ -z "$NS" ] || [ "$NS" = "." ]; then
-            NS="com.example.visacheck"
-          fi
-          echo "Detected Namespace: $NS"
+          # 2. Fallback: check AndroidManifest.xml package attribute
+          manifest_path = "app/src/main/AndroidManifest.xml"
+          manifest_txt = ""
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", errors="ignore") as fp:
+                  manifest_txt = fp.read()
+              if not ns:
+                  m = re.search(r'package="([^"]+)"', manifest_txt)
+                  if m:
+                      ns = m.group(1).strip()
 
-          # 2. Fix gradle.properties
-          cat << 'EOF' > gradle.properties
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          # 3. Fallback: check app/build.gradle.kts namespace (suppress filename prefix!)
+          if not ns and os.path.exists("app/build.gradle.kts"):
+              with open("app/build.gradle.kts", "r", errors="ignore") as fp:
+                  txt = fp.read()
+                  m = re.search(r'namespace\s*=?\s*"([^"]+)"', txt)
+                  if m:
+                      ns = m.group(1).strip()
+
+          # Sanitize namespace
+          ns = ns.split(":")[-1].strip()
+          if not ns or not re.match(r"^[a-zA-Z][a-zA-Z0-9_.]*$", ns):
+              ns = "com.example.visacheck"
+
+          print(f"Using valid Namespace/ApplicationId: {ns}")
+
+          # 4. Fix AndroidManifest.xml
+          if manifest_txt:
+              # Remove package="..." attribute (AGP 8+ rejects it)
+              manifest_txt = re.sub(r'\s+package="[^"]*"', '', manifest_txt)
+              # Ensure android:exported="true" on all <activity> tags if missing
+              def ensure_exported(match):
+                  tag = match.group(0)
+                  if 'android:exported' not in tag:
+                      tag = tag.replace('<activity', '<activity android:exported="true"', 1)
+                  return tag
+              manifest_txt = re.sub(r'<activity\b[^>]*>', ensure_exported, manifest_txt)
+              with open(manifest_path, "w") as fp:
+                  fp.write(manifest_txt)
+
+          # 5. gradle.properties
+          with open("gradle.properties", "w") as fp:
+              fp.write("""org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           kotlin.code.style=official
           android.nonTransitiveRClass=true
-          EOF
+          """.replace("          ", ""))
 
-          # 3. Fix settings.gradle.kts
-          cat << 'EOF' > settings.gradle.kts
-          pluginManagement {
+          # 6. settings.gradle.kts
+          with open("settings.gradle.kts", "w") as fp:
+              fp.write("""pluginManagement {
               repositories {
                   google()
                   mavenCentral()
@@ -102,23 +137,23 @@ jobs:
           }
           rootProject.name = "VisaCheck"
           include(":app")
-          EOF
+          """)
 
-          # 4. Fix root build.gradle.kts
-          cat << 'EOF' > build.gradle.kts
-          plugins {
+          # 7. Root build.gradle.kts
+          with open("build.gradle.kts", "w") as fp:
+              fp.write("""plugins {
               alias(libs.plugins.android.application) apply false
               alias(libs.plugins.kotlin.android) apply false
               alias(libs.plugins.kotlin.compose) apply false
               alias(libs.plugins.google.devtools.ksp) apply false
               alias(libs.plugins.kotlin.parcelize) apply false
           }
-          EOF
+          """)
 
-          # 5. Fix gradle/libs.versions.toml
-          mkdir -p gradle
-          cat << 'EOF' > gradle/libs.versions.toml
-          [versions]
+          # 8. gradle/libs.versions.toml
+          os.makedirs("gradle", exist_ok=True)
+          with open("gradle/libs.versions.toml", "w") as fp:
+              fp.write("""[versions]
           agp = "8.7.2"
           kotlin = "2.0.21"
           ksp = "2.0.21-1.0.28"
@@ -165,61 +200,62 @@ jobs:
           kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
           google-devtools-ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
           kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
-          EOF
+          """)
 
-          # 6. Fix app/build.gradle.kts
-          cat << EOF > app/build.gradle.kts
-          plugins {
+          # 9. app/build.gradle.kts
+          os.makedirs("app", exist_ok=True)
+          with open("app/build.gradle.kts", "w") as fp:
+              fp.write(f"""plugins {{
               alias(libs.plugins.android.application)
               alias(libs.plugins.kotlin.android)
               alias(libs.plugins.kotlin.compose)
               alias(libs.plugins.google.devtools.ksp)
               alias(libs.plugins.kotlin.parcelize)
-          }
+          }}
 
-          android {
-              namespace = "$NS"
+          android {{
+              namespace = "{ns}"
               compileSdk = 34
 
-              defaultConfig {
-                  applicationId = "$NS"
+              defaultConfig {{
+                  applicationId = "{ns}"
                   minSdk = 24
                   targetSdk = 34
                   versionCode = 1
                   versionName = "1.0"
-              }
+              }}
 
-              buildTypes {
-                  debug {
+              buildTypes {{
+                  debug {{
                       isMinifyEnabled = false
-                  }
-                  release {
+                  }}
+                  release {{
                       isMinifyEnabled = false
-                  }
-              }
+                  }}
+              }}
 
-              compileOptions {
+              compileOptions {{
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
-              }
+              }}
 
-              kotlinOptions {
+              kotlinOptions {{
                   jvmTarget = "17"
-              }
+              }}
 
-              buildFeatures {
+              buildFeatures {{
                   compose = true
                   buildConfig = true
-              }
+              }}
 
-              packaging {
-                  resources {
-                      excludes += "/META-INF/{AL2.0,LGPL2.1}"
-                  }
-              }
-          }
+              packaging {{
+                  resources {{
+                      excludes += "/META-INF/{{AL2.0,LGPL2.1}}"
+                  }}
+              }}
+          }}
 
-          dependencies {
+          dependencies {{
               implementation(libs.androidx.core.ktx)
               implementation(libs.androidx.lifecycle.runtime.ktx)
               implementation(libs.androidx.lifecycle.runtime.compose)
@@ -243,10 +279,10 @@ jobs:
               implementation(libs.gson)
               implementation(libs.jsoup)
               implementation(libs.okhttp)
-          }
-          EOF
+          }}
+          """)
+          PYEOF
 
-          # 7. Force Gradle Wrapper to 8.9
           gradle wrapper --gradle-version 8.9 --distribution-type bin
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
